@@ -1,0 +1,15 @@
+# CPU 版（默认源即可）
+torch>=2.14
+torchvision>=0.29
+onnx>=1.17
+onnxruntime>=1.20
+onnxscript>=0.5
+fastapi>=0.115
+uvicorn>=0.32
+pillow>=11
+numpy>=2.0
+
+# GPU 版从阿里镜像装，CUDA 版本要与显卡驱动匹配：
+# pip install "torch==2.14.1+cu130" "torchvision==0.29.1+cu130" \
+#     --find-links https://mirrors.aliyun.com/pytorch-wheels/cu130/ \
+#     -i https://mirrors.aliyun.com/pypi/simple

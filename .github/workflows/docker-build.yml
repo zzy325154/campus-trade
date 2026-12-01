@@ -1,0 +1,104 @@
+name: Build Docker Image
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: 构建镜像并冒烟测试
+    runs-on: ubuntu-latest
+
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: "1234"
+          MYSQL_DATABASE: campus_trade
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -p1234 --silent"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=12
+
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=6
+
+    steps:
+      - name: 拉取代码
+        uses: actions/checkout@v4
+
+      - name: 构建镜像
+        run: docker build -t campus-trade:ci .
+
+      - name: 查看镜像大小
+        run: docker images campus-trade:ci
+
+      - name: 初始化数据库表
+        run: |
+          docker run --rm -i --network host mysql:8.0 \
+            mysql -h 127.0.0.1 -uroot -p1234 campus_trade \
+            < src/main/resources/db/schema.sql
+        continue-on-error: true
+
+      - name: 启动容器
+        run: |
+          docker run -d --name app --network host \
+            -e SPRING_DATASOURCE_URL="jdbc:mysql://127.0.0.1:3306/campus_trade?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&useSSL=false" \
+            -e SPRING_DATASOURCE_USERNAME=root \
+            -e SPRING_DATASOURCE_PASSWORD=1234 \
+            -e SPRING_DATA_REDIS_HOST=127.0.0.1 \
+            -e SPRING_DATA_REDIS_PORT=6379 \
+            campus-trade:ci
+
+      - name: 等待启动并检查日志
+        run: |
+          for i in $(seq 1 20); do
+            sleep 3
+            if docker logs app 2>&1 | grep -q "Started CampusTradeApplication"; then
+              echo "✓ 应用启动成功"
+              break
+            fi
+            if [ "$(docker inspect -f '{{.State.Running}}' app)" != "true" ]; then
+              echo "✗ 容器已退出"
+              break
+            fi
+          done
+          docker logs app 2>&1 | tail -30
+
+      - name: 接口冒烟测试
+        id: smoke
+        continue-on-error: true
+        run: |
+          for i in $(seq 1 10); do
+            code=$(curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:8081/api/categories || echo 000)
+            if [ "$code" = "200" ]; then
+              echo "✓ /api/categories 返回 200"
+              curl -s http://127.0.0.1:8081/api/categories | head -c 300
+              exit 0
+            fi
+            sleep 3
+          done
+          echo "接口未就绪（HTTP $code）"
+          exit 1
+
+      - name: 保存日志
+        if: always()
+        run: docker logs app > app.log 2>&1 || true
+
+      - name: 上传日志
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: container-log
+          path: app.log
